@@ -1,4 +1,4 @@
-# Contributing to ocaml-highs
+# Contributing to highs
 
 ## Project layout
 
@@ -13,22 +13,24 @@ src/
 test/                       alcotest suite (real HiGHS backend)
 examples/                   lp.ml, knapsack.ml
 docs/design.md              lifetime, marshalling, status mapping notes
+opam/conf-highs/opam        conf package submitted to opam-repository
 ```
 
 ## Build
 
 ```sh
-brew install highs                              # or apt-get install libhighs-dev
+brew install highs                              # or: apt install libhighs-dev
 opam install . --deps-only --with-test
 dune build
 dune runtest
 dune exec examples/knapsack.exe
 ```
 
-If HiGHS is not in a standard pkg-config location:
+If HiGHS is not in a standard pkg-config location, add its
+`lib/pkgconfig` directory to `PKG_CONFIG_PATH`, or set both:
 
 ```sh
-export HIGHS_CFLAGS="-I/path/to/include"
+export HIGHS_CFLAGS="-I/path/to/include/highs"
 export HIGHS_LIBS="-L/path/to/lib -lhighs"
 ```
 
@@ -62,7 +64,7 @@ For any new binding:
    field.
 
 If the HiGHS call takes an OCaml `int array` and needs `HighsInt*`, use
-`alloc_hi_from_ocaml_intarr`. Remember to `caml_stat_free` the buffer.
+`alloc_hi_buf`. Remember to `caml_stat_free` the buffer.
 
 ## Testing
 
@@ -74,13 +76,25 @@ Every new feature gets at least one alcotest case in
 - `status` for status outcomes
 - `options` for option handling
 - `file_io` for read/write
+- `input` for model validation
+- `counters` for iteration and node counts
 
 ## HiGHS version compatibility
 
-HiGHS grows its C API but does not remove entry points. New releases
-mean new bindings we can add; existing bindings continue to work. When
-a HiGHS release adds a useful entry point, add the binding and note
-the minimum required version in the CHANGELOG.
+The minimum supported HiGHS is 1.10. It appears in three places that
+must agree: `min_version` in `src/config/discover.ml`, the
+`--atleast-version` check in `opam/conf-highs/opam`, and the Linux CI
+job that builds HiGHS from source. A binding that needs a newer entry
+point raises the minimum in all three and in the CHANGELOG.
+
+To test against a specific HiGHS release:
+
+```sh
+git clone --depth 1 --branch v1.10.0 https://github.com/ERGO-Code/HiGHS.git
+cmake -S HiGHS -B HiGHS/build -DCMAKE_INSTALL_PREFIX=$PWD/highs-1.10 -DBUILD_SHARED_LIBS=ON
+cmake --build HiGHS/build -j8 && cmake --install HiGHS/build
+PKG_CONFIG_PATH=$PWD/highs-1.10/lib/pkgconfig dune runtest --build-dir=_build-1.10
+```
 
 ## Commit style
 

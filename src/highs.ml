@@ -134,7 +134,8 @@ let pp_status ppf s = Format.pp_print_string ppf (status_to_string s)
 module Ffi = struct
   type handle
 
-  external create : unit -> handle = "caml_highs_create"
+  external create  : unit -> handle = "caml_highs_create"
+  external destroy : handle -> unit = "caml_highs_destroy"
 
   external set_bool   : handle -> string -> bool   -> unit = "caml_highs_set_bool_option"
   external set_int    : handle -> string -> int    -> unit = "caml_highs_set_int_option"
@@ -165,7 +166,11 @@ module Ffi = struct
     handle -> float array * float array * float array * float array
     = "caml_highs_get_solution"
 
+  external int_info    : handle -> string -> int64 = "caml_highs_get_int_info"
   external int64_info  : handle -> string -> int64 = "caml_highs_get_int64_info"
+  external pass_names  :
+    handle -> string -> string array -> string array -> unit
+    = "caml_highs_pass_names"
   external write_model : handle -> string -> unit  = "caml_highs_write_model"
 end
 
@@ -192,6 +197,26 @@ let effective_bounds v =
 let has_integer_vars m =
   Array.exists (fun v -> v.kind <> Continuous) m.vars
 
+(* HiGHS rejects out-of-range and repeated indices with a bare error code;
+   check here so the message names the constraint and the index.
+   [seen.(v) = i + 1] marks variable [v] as used in constraint [i]. *)
+let check_constraint num_col seen i (c : constr) =
+  let label = if c.name = "" then string_of_int i else c.name in
+  List.iter (fun (_, v) ->
+    if v < 0 || v >= num_col then
+      raise (Solver_error (Printf.sprintf
+        "constraint %s: variable index %d out of range (model has %d variables)"
+        label v num_col));
+    if seen.(v) = i + 1 then
+      raise (Solver_error (Printf.sprintf
+        "constraint %s: variable index %d appears more than once" label v));
+    seen.(v) <- i + 1
+  ) c.terms
+
+let check_constraints num_col constraints =
+  let seen = Array.make num_col 0 in
+  Array.iteri (check_constraint num_col seen) constraints
+
 (* Row-wise CSR: a_start.(i) is where constraint i's terms begin
    in a_index / a_value; a_start.(num_row) is the total nz count. *)
 let encode_matrix constraints =
@@ -215,6 +240,7 @@ let encode_matrix constraints =
   (a_start, a_index, a_value)
 
 let pass_model h m =
+  check_constraints (Array.length m.vars) m.constraints;
   let sense  = sense_to_int m.sense in
   let costs  = Array.map (fun v -> v.cost) m.vars in
   let col_l  = Array.map (fun v -> fst (effective_bounds v)) m.vars in
@@ -222,14 +248,17 @@ let pass_model h m =
   let row_l  = Array.map (fun c -> c.lower) m.constraints in
   let row_u  = Array.map (fun c -> c.upper) m.constraints in
   let (a_start, a_index, a_value) = encode_matrix m.constraints in
-  match has_integer_vars m with
-  | true  ->
-    let integ = Array.map (fun v -> integrality_to_int v.kind) m.vars in
-    Ffi.pass_mip h sense m.offset costs col_l col_u row_l row_u
-      a_start a_index a_value matrix_format_rowwise integ
-  | false ->
-    Ffi.pass_lp  h sense m.offset costs col_l col_u row_l row_u
-      a_start a_index a_value matrix_format_rowwise
+  (match has_integer_vars m with
+   | true  ->
+     let integ = Array.map (fun v -> integrality_to_int v.kind) m.vars in
+     Ffi.pass_mip h sense m.offset costs col_l col_u row_l row_u
+       a_start a_index a_value matrix_format_rowwise integ
+   | false ->
+     Ffi.pass_lp  h sense m.offset costs col_l col_u row_l row_u
+       a_start a_index a_value matrix_format_rowwise);
+  Ffi.pass_names h m.name
+    (Array.map (fun (v : var) -> v.name) m.vars)
+    (Array.map (fun (c : constr) -> c.name) m.constraints)
 
 (* -- Options -------------------------------------------------------- *)
 
@@ -278,15 +307,20 @@ let status_of_int = function
   | 15 -> Other "unknown"
   | 16 -> Other "solution_limit"
   | 17 -> Interrupted
+  | 18 -> Other "memory_limit"
   | n  -> Other (string_of_int n)
 
-let safe_int64_info h key =
-  try Ffi.int64_info h key with Solver_error _ -> 0L
+(* simplex_iteration_count is an int info value, mip_node_count an int64
+   one. HiGHS reports mip_node_count as -1 for a model without integer
+   variables. *)
+let safe_info get h key =
+  try get h key with Solver_error _ -> 0L
 
 (* -- The side-effecting operations ---------------------------------- *)
 
-let solve ?(options = default_options) m =
-  let h = Ffi.create () in
+(* Highs_run's return code is not checked: a failed solve shows up in the
+   model status (Model_error and friends), which is what callers match on. *)
+let solve_with h options m =
   apply_options h options;
   pass_model h m;
   let _ = Ffi.run h in
@@ -298,14 +332,24 @@ let solve ?(options = default_options) m =
     duals;
     row_values;
     row_duals;
-    simplex_iterations = safe_int64_info h "simplex_iteration_count";
-    mip_nodes          = safe_int64_info h "mip_node_count";
+    simplex_iterations = safe_info Ffi.int_info   h "simplex_iteration_count";
+    mip_nodes          = safe_info Ffi.int64_info h "mip_node_count";
   }
+
+let solve ?(options = default_options) m =
+  let h = Ffi.create () in
+  Fun.protect ~finally:(fun () -> Ffi.destroy h)
+    (fun () -> solve_with h options m)
+
+let write_with h m path =
+  Ffi.set_bool h "output_flag" false;
+  pass_model h m;
+  Ffi.write_model h path
 
 let write m path =
   let h = Ffi.create () in
-  pass_model h m;
-  Ffi.write_model h path
+  Fun.protect ~finally:(fun () -> Ffi.destroy h)
+    (fun () -> write_with h m path)
 
 (* -- Version -------------------------------------------------------- *)
 
