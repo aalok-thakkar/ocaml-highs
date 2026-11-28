@@ -1,4 +1,4 @@
-# Design notes: ocaml-highs
+# Design notes
 
 ## Three-layer stack
 
@@ -32,10 +32,11 @@ user's perspective:
 - Everything you build with `var`, `continuous`, `integer`, `binary`,
   `eq`, `leq`, `geq`, `range`, `model`, `default_options` is a pure
   record.
-- `solve : ?options:options -> model -> solution` is the sole
-  side-effect. It allocates a handle, encodes the model, runs the
-  solver, reads back the answer, and releases the handle before
-  returning.
+- `solve : ?options:options -> model -> solution` allocates a handle,
+  encodes the model, runs the solver, reads back the answer, and
+  releases the handle before returning. `write` does the same up to
+  `Highs_writeModel`. These are the only two functions with side
+  effects.
 
 The internal encoding function in `highs.ml` walks the constraints once
 to compute the total number of non-zeros, then a second time to fill
@@ -63,11 +64,12 @@ worth it.
 
 ## Handle lifetime
 
-The HiGHS handle is a `void*` wrapped in an OCaml custom block. The
-block's finalizer calls `Highs_destroy` when the OCaml value becomes
-unreachable. `solve` binds the handle to a local; after `solve`
-returns, the local is unreachable and GC will eventually finalize it.
-For typical use (solve rate under thousands per second) this is fine.
+The HiGHS handle is a `void*` wrapped in an OCaml custom block. `solve`
+and `write` call `Highs_destroy` through `Fun.protect ~finally`, so the
+HiGHS instance (and its copy of the model) is freed when the call
+returns or raises; the stub then stores `NULL` in the block. The
+block's finalizer calls `Highs_destroy` only if the pointer is still
+set, which cannot happen through the public API.
 
 ## HighsInt marshalling
 
@@ -83,20 +85,47 @@ flavors transparently.
 
 ## Float array marshalling
 
-OCaml's `float array` on 64-bit platforms uses `Double_array_tag`,
-which stores raw `double` values contiguously. We pass the array
-pointer directly to HiGHS with `(const double*)v_array`; no copy. This
-matters for large LPs with many non-zeros.
+The stubs copy each `float array` into a C buffer with
+`Double_array_field` before passing it to HiGHS, and build result arrays
+with `caml_alloc_float_array` and `Store_double_array_field`. These
+macros work whether or not the compiler uses flat float arrays (opam CI
+tests both), so the stubs never cast an OCaml array to `double*`. The
+copy is one pass over the data; HiGHS makes its own copy of the model
+anyway.
 
 ## Status mapping
 
-HiGHS has two enums: `HighsStatus` (Ok / Warning / Error) for individual
-call outcomes, and `HighsModelStatus` (17 values) for the outcome of a
-solve. The binding folds both into one user-facing `Highs.status`
-type. The rare `HighsModelStatus` values (`ObjectiveBound`,
-`ObjectiveTarget`, `SolutionLimit`, `Unknown`) map to
-`Other of string` so we don't inflate the variant with rarely-used
-cases.
+HiGHS has two enums: `HighsStatus` (Ok / Warning / Error) for
+individual call outcomes, and `HighsModelStatus` for the outcome of a
+solve. An `Error` from option setup, model loading or file writing
+raises `Solver_error`. The return code of `Highs_run` is ignored: a
+failed solve shows up in the model status, which maps to
+`Highs.status`. Load, presolve, solve and postsolve errors map to
+`Model_error`; an empty model maps to `Not_solved`. The rare values
+(`ObjectiveBound`, `ObjectiveTarget`, `Unknown`, `SolutionLimit`,
+`MemoryLimit`) map to `Other of string`.
+
+When there is no solution, HiGHS 1.15 and earlier fill the arrays from
+`Highs_getSolution` with zeros, and 1.16 returns an error. The stub reads
+`primal_solution_status` and `dual_solution_status` and replaces the
+primal or dual arrays with NaN when the status is "none", so every
+version reports the same thing.
+
+## Input checks
+
+HiGHS rejects a matrix with an out-of-range or repeated index, but only
+with a bare error code. `pass_model` checks every term first and raises
+`Solver_error` naming the constraint and the index.
+
+## Names
+
+Variable, constraint and model names are passed with
+`Highs_passColName`, `Highs_passRowName` and `Highs_passModelName`.
+Empty names are skipped, and HiGHS makes up a name for each unnamed
+variable or constraint when writing. If names are duplicated or contain
+characters the file format does not allow (such as spaces), HiGHS
+replaces every name of that kind with a generated one (`c0`, `r0`, ...).
+Neither case is an error.
 
 ## Options: typed common, untyped extras
 
@@ -108,6 +137,25 @@ locking us into changes when HiGHS adds new options.
 The C stub includes the offending option name in the raised
 `Solver_error` message on failure, so a typo (`"threds"` instead of
 `"threads"`) reports itself clearly.
+
+## Build configuration
+
+`src/config/discover.ml` asks pkg-config for `highs >= 1.10.0`, unless
+both `HIGHS_CFLAGS` and `HIGHS_LIBS` are set. Packaged `highs.pc` files
+are not always right: Debian 13's points at the packager's build
+directory (`-I/usr/debian/tmp/usr/include/highs`). So the configurator
+drops `-I`/`-L` flags for directories that do not exist, compiles and
+links a test program that includes `interfaces/highs_c_api.h`, and if
+that fails retries with `-I/usr/include/highs` and
+`-I/usr/local/include/highs`. It adds an rpath for each remaining `-L`
+directory so the library is found at run time without
+`LD_LIBRARY_PATH`.
+
+## Minimum HiGHS version
+
+1.10. The test suite passes against 1.10.0, 1.11.0, 1.15.1 and 1.16.0, and CI
+builds 1.10.0 from source on Linux. The configurator checks the version
+through pkg-config, and so does the `conf-highs` opam package.
 
 ## What's not bound in 0.1
 

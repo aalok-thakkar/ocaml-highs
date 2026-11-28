@@ -14,44 +14,67 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        ocaml-compiler: ["4.14", "5.1", "5.2"]
+        ocaml-compiler: ["4.14", "5"]
+    env:
+      # Minimum supported HiGHS; keep in sync with src/config/discover.ml
+      # and opam/conf-highs/opam.
+      HIGHS_VERSION: "1.10.0"
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install HiGHS (macOS)
-        if: runner.os == 'macOS'
-        run: brew install highs
+      # Ubuntu 24.04 does not package HiGHS, so build the minimum supported
+      # version from source. macOS gets the latest from Homebrew through
+      # the conf-highs depext below.
+      - name: Cache HiGHS (Linux)
+        if: runner.os == 'Linux'
+        id: highs-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/highs
+          key: highs-${{ env.HIGHS_VERSION }}-${{ runner.os }}-${{ runner.arch }}
 
-      - name: Install HiGHS (Linux)
+      - name: Build HiGHS (Linux)
+        if: runner.os == 'Linux' && steps.highs-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch v$HIGHS_VERSION https://github.com/ERGO-Code/HiGHS.git /tmp/HiGHS
+          # HiGHS 1.10's bundled zstr.hpp uses uint32_t without <cstdint>.
+          cmake -S /tmp/HiGHS -B /tmp/HiGHS/build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=$HOME/highs -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF \
+            -DCMAKE_CXX_FLAGS="-include cstdint"
+          cmake --build /tmp/HiGHS/build -j"$(nproc)"
+          cmake --install /tmp/HiGHS/build
+
+      - name: Point pkg-config at HiGHS (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake build-essential pkg-config
-          git clone --depth 1 --branch v1.11.0 https://github.com/ERGO-Code/HiGHS.git /tmp/HiGHS
-          cd /tmp/HiGHS
-          mkdir build && cd build
-          cmake .. -DCMAKE_INSTALL_PREFIX=/usr/local -DBUILD_SHARED_LIBS=ON
-          make -j$(nproc)
-          sudo make install
-          sudo ldconfig
-          pkg-config --modversion highs
+          echo "PKG_CONFIG_PATH=$HOME/highs/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "OPAMNODEPEXTS=1" >> "$GITHUB_ENV"
 
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@v3
         with:
           ocaml-compiler: ${{ matrix.ocaml-compiler }}
 
-      - name: Install OCaml dependencies
+      - name: Pin conf-highs
+        run: opam pin add --no-action conf-highs ./opam/conf-highs
+
+      - name: Install dependencies
         run: opam install . --deps-only --with-test
 
       - name: Build
         run: opam exec -- dune build
 
-      - name: Run tests
+      - name: Test
         run: opam exec -- dune runtest
 
-      - name: Run examples (smoke)
+      - name: Run examples
         run: |
           opam exec -- dune exec examples/lp.exe
           opam exec -- dune exec examples/knapsack.exe
+
+      - name: Install as an opam package
+        run: opam install . --with-test
+
+      - name: Lint opam files
+        run: opam lint highs.opam opam/conf-highs/opam

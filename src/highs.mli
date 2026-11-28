@@ -1,9 +1,9 @@
 (** OCaml bindings for the HiGHS optimization solver.
 
     A functional interface: an optimization problem is a value of type
-    {!type-model} built from immutable records, and {!solve} is the only
-    operation that talks to HiGHS. Every other function in this module
-    is a pure OCaml constructor.
+    {!type-model} built from immutable records. {!solve} and {!write} are
+    the only operations that talk to HiGHS; every other function in this
+    module is a pure OCaml constructor.
 
     {1 Quick example: a diet problem}
 
@@ -47,7 +47,11 @@ type var_kind =
   | Semi_integer    (** 0, or any integer in [lower, upper] *)
 
 type var = {
-  name : string;   (** empty string if unnamed *)
+  name : string;
+    (** Passed to HiGHS and used by {!write}. Empty means unnamed, and
+        HiGHS makes up a name when writing. If names are duplicated or
+        contain spaces, HiGHS replaces all variable names with [c0],
+        [c1], ... in the file. *)
   kind : var_kind;
   lower : float;   (** use [neg_infinity] for no lower bound *)
   upper : float;   (** use [infinity] for no upper bound *)
@@ -77,12 +81,13 @@ val binary : ?name:string -> ?cost:float -> unit -> var
 (** {1 Constraints}
 
     A term is a pair [(coefficient, variable_index)]. Read [(4.0, 0)] as
-    "4.0 times variable 0". *)
+    "4.0 times variable 0". The index is a position in the model's [vars]
+    array. Each variable may appear at most once per constraint. *)
 
 type term = float * int
 
 type constr = {
-  name : string;
+  name : string;  (** as for {!type-var}: empty means unnamed *)
   lower : float;
   upper : float;
   terms : term list;
@@ -157,6 +162,9 @@ val default_options : options
 
 (** {1 Status of a completed solve} *)
 
+(** HiGHS's model status. HiGHS's load, presolve, solve and postsolve
+    errors all map to [Model_error]; an empty model (no variables) is
+    [Not_solved]. *)
 type status =
   | Optimal
   | Infeasible
@@ -173,7 +181,12 @@ type status =
 val status_to_string : status -> string
 val pp_status : Format.formatter -> status -> unit
 
-(** {1 Solution} *)
+(** {1 Solution}
+
+    When HiGHS has no primal solution (for example, the model is
+    infeasible, or a MIP hit its time limit before finding a feasible
+    point), [values] and [row_values] are filled with [nan]. Likewise
+    [duals] and [row_duals] when it has no dual solution. *)
 
 type solution = {
   status : status;
@@ -184,32 +197,38 @@ type solution = {
   row_duals : float array;      (** one entry per constraint *)
   simplex_iterations : int64;
   mip_nodes : int64;
+    (** Branch-and-bound nodes. HiGHS reports [-1] for a model without
+        integer or semi-continuous variables. *)
 }
 
 (** {1 Errors} *)
 
 exception Solver_error of string
-(** Raised when HiGHS reports an internal error during {!solve},
-    {!write}, or option application. The string contains the operation
-    name and the offending key or path when applicable. *)
+(** Raised when an option is rejected, a model cannot be loaded, or a file
+    cannot be written. The message names the offending option key,
+    constraint, variable index or path when there is one. *)
 
 (** {1 The core operation} *)
 
 val solve : ?options:options -> model -> solution
-(** Solve a model. This is the only function that has side effects
-    (allocating a HiGHS handle, running the solver). It returns a fresh
-    {!type-solution} record; the handle is released before returning.
+(** Solve a model. Allocates a HiGHS instance, runs the solver, and frees
+    the instance before returning (also when an exception is raised).
 
-    @raise Solver_error on any HiGHS error during option setup, model
-    loading, or solve. Infeasible and unbounded outcomes are NOT errors;
+    @raise Solver_error if an option is rejected or the model cannot be
+    loaded (for example, a term refers to a variable index outside the
+    model, or repeats a variable within one constraint). Infeasible and
+    unbounded models, and failures inside the solver, are not exceptions;
     they are reported through {!type-status}. *)
 
 (** {1 File I/O} *)
 
 val write : model -> string -> unit
-(** Write the model to an MPS or LP file (format chosen by extension).
+(** Write the model to a file in LP format (path ending in [.lp]) or MPS
+    format (path ending in [.mps]). Names from the model are used where
+    given. Prints nothing.
 
-    @raise Solver_error if the file cannot be written. *)
+    @raise Solver_error if the model cannot be loaded, the extension is
+    neither [.lp] nor [.mps], or the file cannot be written. *)
 
 (** {1 Version} *)
 

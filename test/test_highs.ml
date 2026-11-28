@@ -96,7 +96,9 @@ let test_status_infeasible () =
     ()
   in
   let sol = solve ~options:quiet m in
-  Alcotest.(check string) "Infeasible" "Infeasible" (status_to_string sol.status)
+  Alcotest.(check string) "Infeasible" "Infeasible" (status_to_string sol.status);
+  Alcotest.(check bool) "no primal values" true
+    (Array.for_all Float.is_nan sol.values && Array.for_all Float.is_nan sol.row_values)
 
 let test_status_unbounded () =
   let opts = { quiet with presolve = Off } in
@@ -172,6 +174,13 @@ let test_options_time_limit () =
   Alcotest.(check string) "solves with time limit" "Optimal"
     (status_to_string sol.status)
 
+let rec contains_from msg needle i =
+  i + String.length needle <= String.length msg
+  && (String.sub msg i (String.length needle) = needle
+      || contains_from msg needle (i + 1))
+
+let contains msg needle = contains_from msg needle 0
+
 let test_options_extra_unknown_key_simple () =
   let m = model
     ~vars:[| continuous ~cost:1.0 () |]
@@ -187,14 +196,8 @@ let test_options_extra_unknown_key_simple () =
   match !raised with
   | None -> Alcotest.fail "expected Solver_error"
   | Some msg ->
-    let contains needle =
-      let l = String.length msg and n = String.length needle in
-      let rec go i = i + n <= l
-        && (String.sub msg i n = needle || go (i + 1)) in
-      go 0
-    in
     Alcotest.(check bool) "message names the key" true
-      (contains "totally_bogus_option")
+      (contains msg "totally_bogus_option")
 
 (* Verify the extras escape hatch accepts each value shape without
  * crashing. Use option keys that don't conflict with the typed ones. *)
@@ -253,6 +256,61 @@ let test_write_model () =
   Fun.protect ~finally:(fun () -> try Sys.remove tmp with _ -> ()) (fun () ->
     write m tmp;
     Alcotest.(check bool) "file created" true (Sys.file_exists tmp))
+
+let test_write_names () =
+  let m = model
+    ~vars:[| continuous ~name:"bread" ~cost:1.0 ();
+             continuous ~name:"milk" ~cost:2.0 () |]
+    ~constraints:[| geq ~name:"protein" ~terms:[(1.0, 0); (1.0, 1)] ~rhs:3.0 () |]
+    ()
+  in
+  let tmp = Filename.temp_file "highs_names_" ".lp" in
+  Fun.protect ~finally:(fun () -> try Sys.remove tmp with _ -> ()) (fun () ->
+    write m tmp;
+    let text = In_channel.with_open_text tmp In_channel.input_all in
+    Alcotest.(check bool) "variable name" true (contains text "bread");
+    Alcotest.(check bool) "constraint name" true (contains text "protein"))
+
+(* ============ Input checks ============ *)
+
+let expect_solver_error name needle m =
+  match solve ~options:quiet m with
+  | _ -> Alcotest.failf "%s: expected Solver_error" name
+  | exception Solver_error msg ->
+    Alcotest.(check bool) (name ^ ": " ^ msg) true (contains msg needle)
+
+let test_bad_index () =
+  let one_var terms =
+    model ~vars:[| continuous () |]
+      ~constraints:[| leq ~name:"cap" ~terms ~rhs:1.0 () |] ()
+  in
+  expect_solver_error "index too large" "cap: variable index 3 out of range"
+    (one_var [(1.0, 3)]);
+  expect_solver_error "negative index" "variable index -1 out of range"
+    (one_var [(1.0, -1)]);
+  expect_solver_error "repeated index" "appears more than once"
+    (one_var [(1.0, 0); (2.0, 0)])
+
+(* ============ Counters ============ *)
+
+let test_counters () =
+  let n = 30 in
+  let m = model ~sense:Maximize
+    ~vars:(Array.init n (fun i ->
+      continuous ~upper:10.0 ~cost:(float_of_int (i mod 7 + 1)) ()))
+    ~constraints:(Array.init n (fun i ->
+      leq ~terms:(List.init n (fun j -> (float_of_int ((i * j) mod 5 + 1), j)))
+        ~rhs:(float_of_int (100 + i)) ()))
+    ()
+  in
+  let opts = { quiet with presolve = Off; solver = Simplex } in
+  let sol = solve ~options:opts m in
+  Alcotest.(check bool) "simplex iterations > 0" true
+    (sol.simplex_iterations > 0L);
+  Alcotest.(check bool) "mip_nodes = -1 for an LP" true (sol.mip_nodes = -1L);
+  let mip = { m with vars = Array.map (fun v -> { v with kind = Integer }) m.vars } in
+  let sol = solve ~options:quiet mip in
+  Alcotest.(check bool) "mip_nodes >= 0 for a MIP" true (sol.mip_nodes >= 0L)
 
 (* ============ GC pressure ============ *)
 
@@ -321,6 +379,13 @@ let () =
     ];
     "file_io", [
       Alcotest.test_case "write MPS"       `Quick test_write_model;
+      Alcotest.test_case "names written"   `Quick test_write_names;
+    ];
+    "input", [
+      Alcotest.test_case "bad term index"  `Quick test_bad_index;
+    ];
+    "counters", [
+      Alcotest.test_case "iterations, nodes" `Quick test_counters;
     ];
     "stress", [
       Alcotest.test_case "200 solves + GC" `Quick test_gc_pressure;

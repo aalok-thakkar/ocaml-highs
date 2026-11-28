@@ -1,6 +1,6 @@
 (lang dune 3.0)
 (name highs)
-(version 0.1.0)
+(version 0.1.1)
 
 (generate_opam_files true)
 (implicit_transitive_deps false)
@@ -8,7 +8,7 @@
 (source (github aalok-thakkar/ocaml-highs))
 (license MIT)
 (authors "Aalok Thakkar")
-(maintainers "Aalok Thakkar")
+(maintainers "Aalok Thakkar <thakkar@ashoka.edu.in>")
 (documentation "https://aalok-thakkar.github.io/ocaml-highs")
 
 (package
@@ -16,33 +16,22 @@
  (synopsis
    "OCaml bindings for the HiGHS linear and mixed-integer optimization solver")
  (description
-   "Idiomatic OCaml interface to HiGHS (https://highs.dev), an open-source \
-solver for linear programming, mixed-integer programming, and quadratic \
-programming from the University of Edinburgh.\n\
+   "Bindings to the C API of HiGHS (https://highs.dev), the open-source \
+linear and mixed-integer programming solver. A model is an immutable OCaml \
+value: variables (continuous, integer, binary, semi-continuous, \
+semi-integer), linear constraints, and a linear objective. Highs.solve \
+passes it to HiGHS and returns the status, objective, primal and dual values, \
+and iteration counts. Solver options are typed, with an escape hatch for any \
+HiGHS option by name. Models can be written to MPS or LP files.\n\
 \n\
-The binding is a thin, direct wrapper over the HiGHS C API. There is no \
-intermediate C++ shim, so the stack is one FFI boundary instead of two: \
-OCaml -> C stubs -> libhighs.\n\
+Quadratic objectives, callbacks and reading model files are not bound yet.\n\
 \n\
-Features in 0.1.0:\n\
-- Bulk LP/MIP model passing plus incremental add_col/add_row.\n\
-- Typed enums for objective sense, integrality, and model status.\n\
-- Typed error module mirroring HighsStatus.\n\
-- Typed common options (time limit, presolve, solver, parallel, mip_rel_gap, \
-output flag) plus escape hatches for arbitrary options by name.\n\
-- Solution readback: primal and dual values for columns and rows, objective \
-value, model status.\n\
-- File I/O: read .mps and .lp models, write models and solutions.\n\
-- GC-managed handle lifetime via OCaml custom blocks and finalizers.\n\
-\n\
-Deferred to future releases: quadratic programming, callbacks, cutpools, \
-presolve/postsolve pipelines, basis I/O.\n\
-\n\
-Requires HiGHS 1.11 or later, discoverable via pkg-config.")
+Requires HiGHS 1.10 or later, found through pkg-config (see conf-highs).")
  (depends
   (ocaml (>= 4.14))
-  (dune (>= 3.0))
-  dune-configurator
+  (dune-configurator (>= 3.13))
+  conf-highs
+  (conf-pkg-config :build)
   (alcotest (and (>= 1.5) :with-test))
   (odoc :with-doc))
  (tags
