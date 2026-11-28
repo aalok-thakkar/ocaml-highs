@@ -4,7 +4,7 @@ All notable changes to `highs` will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 this project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.1] - unreleased
+## [0.1.1] - 2026-11-28
 
 First release on opam. Bug fixes and packaging; no changes to types or
 signatures.
