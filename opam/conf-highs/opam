@@ -27,6 +27,8 @@ x-ci-accept-failures: [
   "centos-10"           # not packaged
   "opensuse-16.0"       # not packaged
   "opensuse-tumbleweed" # not packaged
+  "cygwin-mingw"        # not packaged
+  "msys2-mingw"         # MSYS2 packages it for ucrt64/clang64, not mingw64
 ]
 synopsis: "Virtual package relying on a HiGHS system installation"
 description: """
